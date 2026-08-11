@@ -4797,6 +4797,11 @@ export class InteractiveMode {
 					await this.showTreeSelector();
 					return;
 				}
+				if (commandName === "resume" && !commandArgs) {
+					this.editor.setText("");
+					await this.requestAgentsView();
+					return;
+				}
 				if (commandName === "login" && !commandArgs) {
 					this.editor.setText("");
 					await this.showConfigurationMenu("providers");

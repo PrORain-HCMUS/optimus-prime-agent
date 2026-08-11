@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Added `/resume` to switch to a different session from within a running session, without restarting with `--resume`. Opens the same agents/session picker as the (previously keybinding-only) `app.session.resume` action.
 - Fixed URLs not opening on click in fullscreen mode on terminals such as Ghostty; clicking a link in the transcript, dock, or overlays now opens it in the browser.
 
 ## [0.7.2] - 2026-08-11
