@@ -66,6 +66,7 @@ export interface MarkdownSettings {
 
 export interface BundledSkillsSettings {
 	websearch?: boolean; // default: true
+	codebase?: boolean; // default: true - cached symbol/lexical codebase search skill (see codebase.search(...))
 }
 
 export interface WarningSettings {
@@ -1115,14 +1116,19 @@ export class SettingsManager {
 		this.save();
 	}
 
-	getBundledSkills(): { websearch: boolean } {
+	getBundledSkills(): { websearch: boolean; codebase: boolean } {
 		return {
 			websearch: this.settings.bundledSkills?.websearch ?? true,
+			codebase: this.settings.bundledSkills?.codebase ?? true,
 		};
 	}
 
 	getBundledWebsearchEnabled(): boolean {
 		return this.getBundledSkills().websearch;
+	}
+
+	getBundledCodebaseEnabled(): boolean {
+		return this.getBundledSkills().codebase;
 	}
 
 	getEnableBuiltinSkills(): boolean {

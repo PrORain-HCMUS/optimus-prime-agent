@@ -506,6 +506,29 @@ Content`,
 			expect(skills.some((s) => s.name === "websearch")).toBe(false);
 		});
 
+		it("should load the bundled codebase skill by default", async () => {
+			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			await loader.reload();
+
+			const { skills } = loader.getSkills();
+			const codebase = skills.find((s) => s.name === "codebase");
+			expect(codebase).toBeDefined();
+			expect(codebase?.kind).toBe("python");
+			if (codebase?.kind === "python") {
+				expect(codebase.python.importName).toBe("codebase");
+				expect(codebase.python.pyprojectPath.endsWith("pyproject.toml")).toBe(true);
+			}
+		});
+
+		it("should not load the bundled codebase skill when disabled in settings", async () => {
+			const settingsManager = SettingsManager.inMemory({ bundledSkills: { codebase: false } });
+			const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager });
+			await loader.reload();
+
+			const { skills } = loader.getSkills();
+			expect(skills.some((s) => s.name === "codebase")).toBe(false);
+		});
+
 		it("should let a project skill override the bundled websearch skill", async () => {
 			const projectSkillDir = join(cwd, ".prime", "agent", "skills", "websearch");
 			mkdirSync(projectSkillDir, { recursive: true });
