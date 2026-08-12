@@ -222,6 +222,13 @@ export function shouldUseDaemonInteractive(options: DaemonClientStartupDecision)
 }
 
 export function shouldUseDaemonClient(options: DaemonClientStartupDecision): boolean {
+	// Single-shot, headless modes never need daemon-backed persistence or
+	// cross-process session lookups: they start, run one turn, and exit.
+	// Routing them through the daemon client only adds a dependency on the
+	// background supervisor/worker handshake being healthy, with no benefit.
+	if (options.appMode === "print" || options.appMode === "json") {
+		return false;
+	}
 	return (
 		options.appMode !== "daemon" && !options.startupBenchmark && !options.help && options.listModels === undefined
 	);

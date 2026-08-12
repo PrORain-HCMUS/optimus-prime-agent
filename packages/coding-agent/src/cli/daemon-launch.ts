@@ -538,14 +538,18 @@ export function shouldStartDaemonEarly(args: readonly string[], startupBenchmark
 		return false;
 	}
 	const modeIndex = args.indexOf("--mode");
-	if (modeIndex !== -1 && args[modeIndex + 1] === "daemon") {
+	const modeValue = modeIndex !== -1 ? args[modeIndex + 1] : undefined;
+	if (modeValue === "daemon" || modeValue === "json") {
 		return false;
 	}
 	if (args.some((arg) => EARLY_LAUNCH_EXCLUDED_FLAGS.has(arg))) {
 		return false;
 	}
 	if (args.includes("--print") || args.includes("-p")) {
-		return true;
+		// Print/JSON runs are single-shot and no longer route through the daemon
+		// client (see shouldUseDaemonClient), so warming it up here would only
+		// spawn a background supervisor nothing in this run will ever use.
+		return false;
 	}
 	const firstPositional = findFirstEarlyLaunchPositional(args);
 	const isHelpCommand =
@@ -577,5 +581,9 @@ export function maybeStartDaemonEarly(args: readonly string[]): void {
 	if (spawnCwd && !existsSync(spawnCwd)) {
 		return;
 	}
-	void ensureInteractiveDaemonRunning(socketPath, spawnCwd);
+	// Fire-and-forget cache warm-up for the `agents` view. This must never crash
+	// the host process: an unhandled rejection here (e.g. the daemon supervisor
+	// failing to come up) would otherwise take down unrelated foreground work,
+	// including plain `-p`/print-mode runs that don't touch the daemon at all.
+	void ensureInteractiveDaemonRunning(socketPath, spawnCwd).catch(() => {});
 }
