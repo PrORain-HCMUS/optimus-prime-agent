@@ -200,6 +200,12 @@ const CANONICAL_BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 		argumentHint: "[new|agents]",
 		takesArgument: true,
 	},
+	{
+		name: "auto-verify",
+		description: "After a code-editing turn, auto-run a verification command and gate completion on it",
+		argumentHint: "[on|off]",
+		takesArgument: true,
+	},
 	{ name: "quit", description: `Quit ${APP_NAME}` },
 ];
 

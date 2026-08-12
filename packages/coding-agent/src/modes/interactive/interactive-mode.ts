@@ -4888,6 +4888,25 @@ export class InteractiveMode {
 					);
 					return;
 				}
+				if (commandName === "auto-verify") {
+					this.editor.setText("");
+					const arg = commandArgs?.trim().toLowerCase();
+					if (!arg) {
+						this.showStatus(`Auto-verify: ${this.settingsManager.getAutoVerify() ? "on" : "off"}`);
+						return;
+					}
+					if (arg !== "on" && arg !== "off") {
+						this.showError("Usage: /auto-verify [on|off]");
+						return;
+					}
+					this.settingsManager.setAutoVerify(arg === "on");
+					this.showStatus(
+						arg === "on"
+							? "Auto-verify on: a code-editing turn now runs a verification command before finishing."
+							: "Auto-verify off.",
+					);
+					return;
+				}
 				if (commandName === "debug" && !commandArgs) {
 					await this.handleDebugCommand();
 					this.editor.setText("");

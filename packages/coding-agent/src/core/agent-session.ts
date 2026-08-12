@@ -90,6 +90,7 @@ import {
 	isLikelyAuthenticationError,
 } from "./auth-guidance.js";
 import type { AuthSourceToken } from "./auth-storage.js";
+import { detectDefaultVerifyCommands } from "./auto-verify.js";
 import {
 	type AgentAutonomousConfig,
 	type AgentAutonomousStatus,
@@ -97,7 +98,10 @@ import {
 	addAutonomousContinuation,
 	addAutonomousUsage,
 	autonomousStatus,
+	captureGitWorktreeSnapshot,
 	createAutonomousRuntimeState,
+	type GitWorktreeSnapshot,
+	gitWorktreeSnapshotsEqual,
 	nextAutonomousContinuation,
 	refreshAutonomousQualityGates,
 	setAutonomousEnabled,
@@ -1129,6 +1133,12 @@ export class AgentSession {
 	private _goalAccountedAssistantMessages = new WeakSet<AssistantMessage>();
 	private _goalAbortInProgress = false;
 	private _autonomousState: AutonomousRuntimeState;
+	/** Independent gate-execution state for the auto-verify feature; decoupled from `/autonomous`. */
+	private _autoVerifyState: AutonomousRuntimeState | undefined;
+	private _autoVerifyBaselineSnapshot: GitWorktreeSnapshot | undefined;
+	private _autoVerifyBaselineInitialized = false;
+	/** Kicked off at construction (when the setting starts enabled) so turn 1's edits are also checkable. */
+	private _autoVerifyBaselinePromise: Promise<GitWorktreeSnapshot | undefined> | undefined;
 	private _autonomousContinuationSuppressionDepth = 0;
 	private _autonomousContinuationSuppressedMessages = new WeakSet<AgentMessage>();
 
@@ -1295,6 +1305,12 @@ export class AgentSession {
 		this._resourceLoader = config.resourceLoader;
 		this._customTools = config.customTools ?? [];
 		this._cwd = config.cwd;
+		if (this.settingsManager.getAutoVerify()) {
+			// Best-effort: capture the pre-turn-1 worktree state so auto-verify can
+			// detect turn 1's edits too, not just from turn 2 onward. Failures here
+			// (e.g. non-git cwd) just mean auto-verify falls back to lazy init.
+			this._autoVerifyBaselinePromise = captureGitWorktreeSnapshot(this._cwd).catch(() => undefined);
+		}
 		this._agentDir = config.agentDir;
 		this._modelRegistry = config.modelRegistry;
 		this._extensionRunnerRef = config.extensionRunnerRef;
@@ -3229,7 +3245,62 @@ export class AgentSession {
 			this._restoreAutonomousRuntimeSnapshot(autonomousSnapshot);
 			return [];
 		}
-		return autonomousMessage ? [autonomousMessage] : [];
+		if (autonomousMessage) {
+			return [autonomousMessage];
+		}
+		const autoVerifyMessage = await this._getAutoVerifyContinuationMessages(context, signal);
+		if (autoVerifyMessage.length > 0 && this._sessionInputArrivalEpoch !== arrivalEpoch) {
+			return [];
+		}
+		return autoVerifyMessage;
+	}
+
+	/**
+	 * Independent, opt-in gate check that reuses the autonomous gate-execution
+	 * plumbing (`refreshAutonomousQualityGates` / `nextAutonomousContinuation`)
+	 * without enabling full `/autonomous` mode. Only runs when:
+	 *  - `settings.autoVerify` is on,
+	 *  - full autonomous mode is not already active (its own gates, if any, are authoritative), and
+	 *  - the working tree actually changed since the last check (skips pure Q&A turns).
+	 */
+	private async _getAutoVerifyContinuationMessages(
+		context: GetContinuationMessagesContext,
+		signal?: AbortSignal,
+	): Promise<AgentMessage[]> {
+		if (!this.settingsManager.getAutoVerify() || this._autonomousState.enabled) {
+			return [];
+		}
+		if (context.message.stopReason === "error" || context.message.stopReason === "aborted") {
+			return [];
+		}
+		const commands = this.settingsManager.getAutoVerifyCommands() ?? detectDefaultVerifyCommands(this._cwd);
+		if (commands.length === 0) {
+			return [];
+		}
+		if (!this._autoVerifyBaselineInitialized) {
+			this._autoVerifyBaselineSnapshot = this._autoVerifyBaselinePromise
+				? await this._autoVerifyBaselinePromise
+				: await captureGitWorktreeSnapshot(this._cwd, signal);
+			this._autoVerifyBaselineInitialized = true;
+		}
+		const currentSnapshot = await captureGitWorktreeSnapshot(this._cwd, signal);
+		if (gitWorktreeSnapshotsEqual(currentSnapshot, this._autoVerifyBaselineSnapshot)) {
+			return [];
+		}
+		this._autoVerifyBaselineSnapshot = currentSnapshot;
+		if (!this._autoVerifyState) {
+			this._autoVerifyState = createAutonomousRuntimeState({
+				enabled: true,
+				gates: { commands, maxRetries: 2, timeoutMs: 5 * 60 * 1000 },
+			});
+		} else {
+			this._autoVerifyState.gates.commands = commands;
+		}
+		const autoVerifyMessage = await nextAutonomousContinuation(this._autoVerifyState, context.message, {
+			cwd: this._cwd,
+			signal,
+		});
+		return autoVerifyMessage ? [autoVerifyMessage] : [];
 	}
 
 	// Track last assistant message for auto-compaction check

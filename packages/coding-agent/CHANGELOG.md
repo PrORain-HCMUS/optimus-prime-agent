@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Added `/startup-view [new|agents]` to control whether launching without session-selecting args opens a new chat (default) or the agents view session history.
+- Added `/auto-verify [on|off]` (default off): after a turn that changes the working tree, runs a real verification command (configurable via `autoVerifyCommands`, defaulting to a detected npm script) and feeds a failure back to the model for a repair attempt before the turn is presented as finished.
 - Added `/resume` to switch to a different session from within a running session, without restarting with `--resume`. Opens the same agents/session picker as the (previously keybinding-only) `app.session.resume` action.
 - Fixed URLs not opening on click in fullscreen mode on terminals such as Ghostty; clicking a link in the transcript, dock, or overlays now opens it in the browser.
 

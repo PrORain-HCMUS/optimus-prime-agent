@@ -90,7 +90,7 @@ export interface AutonomousDecision {
 	reason: "missing_terminal_evidence" | "gate_failed" | "not_needed" | "limit_reached";
 }
 
-interface GitWorktreeSnapshot {
+export interface GitWorktreeSnapshot {
 	status: string;
 	diff: string;
 	untrackedHash: string;
@@ -367,11 +367,14 @@ function buildGateFailureContinuation(state: AutonomousRuntimeState, timestamp: 
 	return buildAutonomousGateFailureContinuation(failure, state.gates.maxRetries, timestamp);
 }
 
-function gitWorktreeSnapshotsEqual(a: GitWorktreeSnapshot | undefined, b: GitWorktreeSnapshot | undefined): boolean {
+export function gitWorktreeSnapshotsEqual(
+	a: GitWorktreeSnapshot | undefined,
+	b: GitWorktreeSnapshot | undefined,
+): boolean {
 	return !!a && !!b && a.status === b.status && a.diff === b.diff && a.untrackedHash === b.untrackedHash;
 }
 
-async function captureGitWorktreeSnapshot(
+export async function captureGitWorktreeSnapshot(
 	cwd: string | undefined,
 	signal?: AbortSignal,
 ): Promise<GitWorktreeSnapshot | undefined> {

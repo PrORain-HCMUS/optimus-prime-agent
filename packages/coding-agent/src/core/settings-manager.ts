@@ -165,6 +165,8 @@ export interface Settings {
 	warnings?: WarningSettings;
 	sessionDir?: string; // Custom session storage directory (same format as --session-dir CLI flag)
 	startupView?: "new" | "agents"; // What `prime-agent` with no session-selecting args opens; default: "new"
+	autoVerify?: boolean; // default: false - after a turn that edits files, auto-run a verification command and gate completion on it
+	autoVerifyCommands?: string[]; // Override commands for auto-verify (default: heuristic detection, e.g. `npm run check`)
 }
 
 export interface AgentTracesSettings {
@@ -975,6 +977,26 @@ export class SettingsManager {
 	setStartupView(view: "new" | "agents"): void {
 		this.globalSettings.startupView = view;
 		this.markModified("startupView");
+		this.save();
+	}
+
+	getAutoVerify(): boolean {
+		return this.settings.autoVerify ?? false;
+	}
+
+	setAutoVerify(enabled: boolean): void {
+		this.globalSettings.autoVerify = enabled;
+		this.markModified("autoVerify");
+		this.save();
+	}
+
+	getAutoVerifyCommands(): string[] | undefined {
+		return this.settings.autoVerifyCommands;
+	}
+
+	setAutoVerifyCommands(commands: string[] | undefined): void {
+		this.globalSettings.autoVerifyCommands = commands;
+		this.markModified("autoVerifyCommands");
 		this.save();
 	}
 
