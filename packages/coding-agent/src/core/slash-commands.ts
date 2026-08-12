@@ -26,11 +26,19 @@ export interface SessionSlashCommand {
 	text: string;
 }
 
+export interface RefinePromoteTarget {
+	kind: "prompt" | "memory" | "skill" | "subagent";
+	id: string;
+}
+
 export interface RefineCommandOptions {
 	instructions?: string;
 	rollbackId?: string;
 	global?: boolean;
+	promote?: RefinePromoteTarget;
 }
+
+const REFINE_PROMOTE_KINDS = new Set(["prompt", "memory", "skill", "subagent"]);
 
 export function parseRefineCommandOptions(args: string): RefineCommandOptions {
 	let rest = args.trim();
@@ -54,6 +62,21 @@ export function parseRefineCommandOptions(args: string): RefineCommandOptions {
 		}
 		if (!rollbackId) throw new Error("Usage: /refine rollback <refinement-id>");
 		return { rollbackId, global };
+	}
+	const promoteMatch = /^promote[\t\p{Zs}]/u.exec(rest);
+	if (rest === "promote" || promoteMatch) {
+		const usage = "Usage: /refine promote <prompt|memory|skill|subagent> <id>";
+		if (!promoteMatch) throw new Error(usage);
+		const promoteArgs = rest
+			.slice(promoteMatch[0].length)
+			.trim()
+			.split(/[\t\p{Zs}]+/u)
+			.filter(Boolean);
+		if (promoteArgs.length !== 2) throw new Error(usage);
+		const [kind, id] = promoteArgs;
+		if (!kind || !REFINE_PROMOTE_KINDS.has(kind)) throw new Error(usage);
+		if (!id) throw new Error(usage);
+		return { promote: { kind: kind as RefinePromoteTarget["kind"], id } };
 	}
 	return { instructions: rest || undefined, global };
 }
@@ -159,6 +182,7 @@ const CANONICAL_BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{
 		name: "refine",
 		description: "Refine continual harness prompt notes, skills, subagents, and memory",
+		argumentHint: "[instructions|rollback <id>|promote <kind> <id> [--global]]",
 	},
 	{
 		name: "goal",

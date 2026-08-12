@@ -654,8 +654,8 @@ export interface RefineCompleteEvent {
 	summary: string;
 	/** Number of edits applied. */
 	appliedEdits: number;
-	/** Whether the refinement was applied to the global or local harness. */
-	scope: "global" | "local";
+	/** Whether the refinement was applied to the global, local, or shared team harness. */
+	scope: "global" | "local" | "team";
 }
 
 /** Fired at the start of each turn */

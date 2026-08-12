@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import { completeSimple } from "@earendil-works/pi-ai";
-import { getAgentDir } from "../../config.js";
+import { CONFIG_DIR_NAME, getAgentDir } from "../../config.js";
 import { serializeConversation } from "../compaction/utils.js";
 import { convertToLlm } from "../messages.js";
 import type { CustomEntry } from "../session-manager.js";
@@ -29,7 +29,7 @@ const DEFAULT_OVERVIEW_CONTENT_LIMIT = 180;
 
 export type RefinementKind = "prompt" | "memory" | "skill" | "subagent";
 export type RefinementAction = "create" | "update" | "delete";
-export type HarnessScope = "local" | "global";
+export type HarnessScope = "local" | "global" | "team";
 
 export interface HarnessEntry {
 	id: string;
@@ -243,7 +243,7 @@ function objectRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 function normalizeHarnessScope(value: unknown, fallback: HarnessScope): HarnessScope {
-	return value === "global" || value === "local" ? value : fallback;
+	return value === "global" || value === "local" || value === "team" ? value : fallback;
 }
 
 export function inferRefinementResultScope(result: RefinementResult): HarnessScope | undefined {
@@ -272,6 +272,18 @@ export function getGlobalHarnessStateDir(agentDir: string = getAgentDir()): stri
 
 export function getLocalHarnessStateDir(sessionArtifactDir: string | undefined): string | undefined {
 	return sessionArtifactDir ? join(sessionArtifactDir, HARNESS_STATE_DIR_NAME) : undefined;
+}
+
+/**
+ * Shared team harness state dir: `<project>/.prime/agent/team/`, meant to be
+ * committed to the project's own git repo so `/refine promote` shares
+ * evidence-backed learnings with collaborators via normal git collaboration
+ * (see UPGRADE_SPECS.md #4). Note: prime-agent's *own* repo gitignores
+ * `.prime/agent/`; a project that wants team sharing must not blanket-ignore
+ * it, or must carve out an exception for the `team/` subdirectory.
+ */
+export function getTeamHarnessStateDir(cwd: string): string {
+	return join(cwd, CONFIG_DIR_NAME, "team");
 }
 
 export function getHarnessStatePath(harnessStateDir: string = getGlobalHarnessStateDir()): string {
@@ -323,22 +335,41 @@ export function loadHarnessState(
 	return state;
 }
 
-export function mergeHarnessStates(globalState: HarnessState, localState?: HarnessState): HarnessState {
+/**
+ * Merge harness states in ascending priority: global, then team, then local.
+ * A later scope overrides an earlier one's entry on id collision (stored
+ * under a `<scope>:<id>` key so both remain visible), matching the existing
+ * global-then-local precedent extended with team as a peer scope between
+ * them -- shared-but-reviewed project knowledge outranks a stale personal
+ * global note, but this session's own local state always wins.
+ */
+export function mergeHarnessStates(
+	globalState: HarnessState,
+	localState?: HarnessState,
+	teamState?: HarnessState,
+): HarnessState {
 	const merged = emptyHarnessState();
-	merged.schema = Math.max(globalState.schema, localState?.schema ?? 1);
+	merged.schema = Math.max(globalState.schema, teamState?.schema ?? 1, localState?.schema ?? 1);
+	const layers: Array<{ state: HarnessState | undefined; scope: HarnessScope }> = [
+		{ state: globalState, scope: "global" },
+		{ state: teamState, scope: "team" },
+		{ state: localState, scope: "local" },
+	];
 	for (const kind of Object.keys(merged.entries) as RefinementKind[]) {
-		for (const [id, entry] of Object.entries(globalState.entries[kind])) {
-			const cloned = cloneEntry(entry)!;
-			merged.entries[kind][id] = { ...cloned, scope: normalizeHarnessScope(cloned.scope, "global") };
-		}
-		for (const [id, entry] of Object.entries(localState?.entries[kind] ?? {})) {
-			const cloned = cloneEntry(entry)!;
-			const scopedEntry = { ...cloned, scope: normalizeHarnessScope(cloned.scope, "local") };
-			const mergedId = merged.entries[kind][id] ? `${scopedEntry.scope}:${id}` : id;
-			merged.entries[kind][mergedId] = scopedEntry;
+		for (const { state, scope } of layers) {
+			for (const [id, entry] of Object.entries(state?.entries[kind] ?? {})) {
+				const cloned = cloneEntry(entry)!;
+				const scopedEntry = { ...cloned, scope: normalizeHarnessScope(cloned.scope, scope) };
+				const mergedId = merged.entries[kind][id] ? `${scopedEntry.scope}:${id}` : id;
+				merged.entries[kind][mergedId] = scopedEntry;
+			}
 		}
 	}
-	merged.refinements = [...globalState.refinements, ...(localState?.refinements ?? [])];
+	merged.refinements = [
+		...globalState.refinements,
+		...(teamState?.refinements ?? []),
+		...(localState?.refinements ?? []),
+	];
 	return merged;
 }
 
@@ -445,7 +476,7 @@ export function formatHarnessStateForPrompt(
 	const lines = [
 		"# Continual Harness State",
 		"",
-		"Local continual harness entries belong to this Prime Agent session. Global continual harness entries persist across Prime Agent sessions.",
+		"Local continual harness entries belong to this Prime Agent session. Global continual harness entries persist across Prime Agent sessions. Team continual harness entries were promoted by a teammate and are shared via this project's own git repository.",
 		"The continual harness entries below are compact summaries, not full descriptions. Use them as routing/context hints; inspect or refine the underlying continual harness entry only when detail matters.",
 		"Default to local continual harness refinement for current task progress, temporary blockers, and session coordination. Use global continual harness refinement only for stable cross-session lessons, durable user preferences, reusable skills/subagents, or explicitly project-qualified facts.",
 		"Use these continual harness prompt notes, memories, skills, and subagent specs when they are relevant. The base system prompt is immutable; prompt entries below are supplemental notes only.",

@@ -14,6 +14,7 @@ import {
 	getLocalHarnessStateDir,
 	getRefinementHistory,
 	getRefinementHistoryPath,
+	getTeamHarnessStateDir,
 	type HarnessState,
 	inferRefinementResultScope,
 	loadGlobalRefinementHistory,
@@ -608,6 +609,73 @@ describe("harness refinement", () => {
 		expect(promptOverview).toContain("[global:shared]");
 		expect(promptOverview).toContain("[local:shared]");
 		expect(globalState.entries.memory.shared.scope).toBe("global");
+	});
+
+	it("uses a team harness state directory under the project's .prime/agent/team", () => {
+		const cwd = makeTempDir();
+		expect(getTeamHarnessStateDir(cwd)).toBe(join(cwd, ".prime", "agent", "team"));
+	});
+
+	it("merges global, team, and local harness state in ascending priority", () => {
+		const root = makeTempDir();
+		const globalState = loadHarnessState(join(root, "global"), "global");
+		const teamState = loadHarnessState(join(root, "team"), "team");
+		const localState = loadHarnessState(join(root, "local"), "local");
+		applyRefinementProposal(
+			globalState,
+			proposal("Global note", [
+				{ action: "create", kind: "memory", id: "shared", title: "Shared", content: "Global content." },
+			]),
+			{ id: "refine_global", scope: "global" },
+		);
+		applyRefinementProposal(
+			teamState,
+			proposal("Team note", [
+				{ action: "create", kind: "memory", id: "shared", title: "Shared", content: "Team content." },
+				{ action: "create", kind: "memory", id: "team_only", title: "Team only", content: "Only in team." },
+			]),
+			{ id: "refine_team", scope: "team" },
+		);
+		applyRefinementProposal(
+			localState,
+			proposal("Local note", [
+				{ action: "create", kind: "memory", id: "shared", title: "Shared", content: "Local content." },
+			]),
+			{ id: "refine_local", scope: "local" },
+		);
+
+		const merged = mergeHarnessStates(globalState, localState, teamState);
+
+		// Ascending priority (global, team, local): the plain id belongs to the
+		// first layer (global); later layers on the same id get scope-prefixed
+		// keys, and all three remain visible rather than shadowing each other.
+		expect(merged.entries.memory.shared.scope).toBe("global");
+		expect(merged.entries.memory.shared.content).toBe("Global content.");
+		expect(merged.entries.memory["team:shared"]).toMatchObject({ content: "Team content.", scope: "team" });
+		expect(merged.entries.memory["local:shared"]).toMatchObject({ content: "Local content.", scope: "local" });
+		expect(merged.entries.memory.team_only).toMatchObject({ content: "Only in team.", scope: "team" });
+
+		const promptOverview = formatHarnessStateForPrompt(merged);
+		expect(promptOverview).toContain("[team:shared]");
+		expect(promptOverview).toContain("[team:team_only]");
+		expect(promptOverview).toContain("Team continual harness entries");
+	});
+
+	it("merges cleanly when the team state is entirely absent", () => {
+		const root = makeTempDir();
+		const globalState = loadHarnessState(join(root, "global"), "global");
+		applyRefinementProposal(
+			globalState,
+			proposal("Global note", [
+				{ action: "create", kind: "memory", id: "solo", title: "Solo", content: "Global only." },
+			]),
+			{ id: "refine_global_solo", scope: "global" },
+		);
+
+		const merged = mergeHarnessStates(globalState, undefined, loadHarnessState(join(root, "no-team"), "team"));
+
+		expect(merged.entries.memory.solo.content).toBe("Global only.");
+		expect(Object.keys(merged.entries.memory)).toEqual(["solo"]);
 	});
 
 	it("preserves entry scope stored inside the global harness file", () => {

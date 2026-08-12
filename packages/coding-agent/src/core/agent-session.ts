@@ -203,6 +203,7 @@ import {
 	getGlobalHarnessStateDir,
 	getLocalHarnessStateDir,
 	getRefinementHistory,
+	getTeamHarnessStateDir,
 	type HarnessState,
 	inferRefinementResultScope,
 	loadGlobalRefinementHistory,
@@ -211,6 +212,8 @@ import {
 	mergeRefinementHistory,
 	planRefinement,
 	REFINE_SKILL_NAME,
+	type RefinementAction,
+	type RefinementKind,
 	type RefinementPlan,
 	type RefinementResult,
 	reviewAutoRefine,
@@ -290,6 +293,20 @@ export type RlmChildAgentStatus = "queued" | "running" | "done" | "error" | "can
 export interface RlmChildAgentActivity {
 	kind: "waiting" | "writing" | "executing";
 	toolName?: string;
+}
+
+/** A harness entry the caller asked `/refine promote` to copy into team scope. */
+export interface RefinePromoteTarget {
+	kind: RefinementKind;
+	id: string;
+}
+
+/** Options accepted by `refine()` and its background plan/apply phases. */
+export interface RefineOptions {
+	instructions?: string;
+	rollbackId?: string;
+	global?: boolean;
+	promote?: RefinePromoteTarget;
 }
 
 export interface RlmChildAgentSnapshot {
@@ -536,7 +553,7 @@ export type SerializedBackgroundPlanResult =
 	| {
 			status: "plan";
 			plan: RefinementPlan;
-			options: { instructions?: string; rollbackId?: string; global?: boolean };
+			options: RefineOptions;
 			abort: AbortController;
 			branchVersion: number;
 	  }
@@ -547,7 +564,7 @@ export type SerializedBackgroundPlanResult =
 			/** True when the background plan was for an explicit refine.run (skipReview). */
 			explicit: boolean;
 			/** Original options for the failed plan, to allow re-queue on explicit failure. */
-			options: { instructions?: string; rollbackId?: string; global?: boolean };
+			options: RefineOptions;
 			branchVersion: number;
 	  };
 
@@ -2566,7 +2583,7 @@ export class AgentSession {
 	 * plan ("plan") and apply that exact plan without re-planning.
 	 */
 	private async _runBackgroundPlan(
-		options: { instructions?: string; rollbackId?: string; global?: boolean },
+		options: RefineOptions,
 		refineAbort: AbortController,
 		branchVersion: number,
 		skipReview = false,
@@ -5902,7 +5919,11 @@ export class AgentSession {
 					const options = parseRefineCommandOptions(input.command.args);
 					const result = await this.refine(options, { skipAbort: true });
 					const applied = result.appliedEdits.filter((appliedEdit) => appliedEdit.applied).length;
-					resultText = `Refined continual harness state: ${applied} edit${applied === 1 ? "" : "s"} applied.`;
+					resultText = options.promote
+						? applied > 0
+							? `Promoted to team scope: ${result.summary}`
+							: `Promotion failed: ${result.appliedEdits[0]?.error ?? "no edit applied"}`
+						: `Refined continual harness state: ${applied} edit${applied === 1 ? "" : "s"} applied.`;
 					break;
 				}
 				case "goal":
@@ -7350,6 +7371,11 @@ export class AgentSession {
 		);
 	}
 
+	/** Project-local, git-shareable team harness dir (see UPGRADE_SPECS.md #4). Always defined; unlike local it does not require a persisted session. */
+	private _teamHarnessStateDir(): string {
+		return getTeamHarnessStateDir(this._cwd);
+	}
+
 	private _autoRefineAllowedForSession(): boolean {
 		return this._rlmDepth === 0 && this._localHarnessStateDir() !== undefined;
 	}
@@ -7725,12 +7751,13 @@ export class AgentSession {
 		);
 	}
 
-	/** Global harness state overlaid with this session's local state, when persisted. */
+	/** Global harness state overlaid with team (project-shared) and this session's local state, when persisted. */
 	private _loadMergedHarnessState(): HarnessState {
 		const localHarnessStateDir = this._localHarnessStateDir();
 		return mergeHarnessStates(
 			loadHarnessState(getGlobalHarnessStateDir(), "global"),
 			localHarnessStateDir ? loadHarnessState(localHarnessStateDir, "local") : undefined,
+			loadHarnessState(this._teamHarnessStateDir(), "team"),
 		);
 	}
 
@@ -7749,14 +7776,13 @@ export class AgentSession {
 	 * (`_waitForRefineIdle` only waits for `_refineInFlight`). Only the fast
 	 * application phase (disk I/O + in-memory mutation) blocks turn entry points.
 	 */
-	async refine(
-		options: {
-			instructions?: string;
-			rollbackId?: string;
-			global?: boolean;
-		} = {},
-		internal: { skipAbort?: boolean } = {},
-	): Promise<RefinementResult> {
+	async refine(options: RefineOptions = {}, internal: { skipAbort?: boolean } = {}): Promise<RefinementResult> {
+		// Promotion is a mechanical, non-LLM copy into team scope: it does not
+		// need (and must not wait behind) the planning/apply serialization below,
+		// which exists to protect concurrent LLM-driven proposals.
+		if (options.promote) {
+			return this._promoteHarnessEntryToTeam(options.promote);
+		}
 		// Queued /refine executes from the session-input pump between turns;
 		// refine never aborts the agent (planning is backgrounded and the apply
 		// phase waits for quiescence), so skipAbort only asserts the pump's
@@ -7880,7 +7906,7 @@ export class AgentSession {
 	 * applying anything.
 	 */
 	private async _planRefine(
-		options: { instructions?: string; rollbackId?: string; global?: boolean },
+		options: RefineOptions,
 		signal: AbortSignal,
 	): Promise<RefinementPlan> {
 		if (this._disposed) {
@@ -7901,10 +7927,11 @@ export class AgentSession {
 		}
 		const globalPlanningState = loadHarnessState(globalHarnessStateDir, "global");
 		const localPlanningState = localHarnessStateDir ? loadHarnessState(localHarnessStateDir, "local") : undefined;
+		const teamPlanningState = loadHarnessState(this._teamHarnessStateDir(), "team");
 		const planningState =
 			requestedScope === "global"
-				? globalPlanningState
-				: mergeHarnessStates(globalPlanningState, localPlanningState);
+				? mergeHarnessStates(globalPlanningState, undefined, teamPlanningState)
+				: mergeHarnessStates(globalPlanningState, localPlanningState, teamPlanningState);
 		const history = this._loadRefinementHistory();
 		const rollbackTarget = options.rollbackId ? history.find((item) => item.id === options.rollbackId) : undefined;
 		let baselineScope = rollbackTarget
@@ -7941,13 +7968,107 @@ export class AgentSession {
 	}
 
 	/**
+	 * Strip a `local:`/`global:`/`team:` scope prefix from a harness entry id,
+	 * as shown in `formatHarnessStateForPrompt`'s overview and accepted back
+	 * verbatim by rollback/promote lookups.
+	 */
+	private _stripHarnessScopePrefix(id: string): string {
+		for (const prefix of ["local:", "global:", "team:"]) {
+			if (id.startsWith(prefix)) return id.slice(prefix.length);
+		}
+		return id;
+	}
+
+	/**
+	 * `/refine promote <kind> <id>`: copy one existing harness entry (looked up
+	 * from local, global, or team scope) into the project's shared team scope
+	 * (`.prime/agent/team/`, meant to be committed to the project's own git
+	 * repo -- see UPGRADE_SPECS.md #4). Promotion is a mechanical, reviewable
+	 * copy: no LLM call, and it reuses `applyRefinementProposal` so the copy
+	 * gets the exact same validation, versioning, and history-recording
+	 * behavior as any other refinement edit, and stays rollback-able through
+	 * the same mechanism.
+	 */
+	private async _promoteHarnessEntryToTeam(target: RefinePromoteTarget): Promise<RefinementResult> {
+		if (this._disposed) {
+			throw new Error("Cannot refine a disposed session.");
+		}
+		const requestedId = this._stripHarnessScopePrefix(target.id);
+
+		// Look up local, global, and team scope directly (not through the merged,
+		// collision-prefixed view): a plain-id collision in the merged map
+		// resolves to whichever scope was merged first, which is *not*
+		// necessarily the most current source for a promotion (e.g. an id
+		// already promoted to team, then edited locally, must promote the
+		// newer local edit, not the stale team copy). Explicit precedence:
+		// local (most current, this session's own work) > global (this user's
+		// stable cross-session knowledge) > team (re-promoting, e.g. to refresh
+		// metadata, is still allowed).
+		const localHarnessStateDir = this._localHarnessStateDir();
+		const teamHarnessStateDir = this._teamHarnessStateDir();
+		const localState = localHarnessStateDir ? loadHarnessState(localHarnessStateDir, "local") : undefined;
+		const globalState = loadHarnessState(getGlobalHarnessStateDir(), "global");
+		const teamState = loadHarnessState(teamHarnessStateDir, "team");
+		const source =
+			localState?.entries[target.kind][requestedId] ??
+			globalState.entries[target.kind][requestedId] ??
+			teamState.entries[target.kind][requestedId];
+		if (!source) {
+			throw new Error(`No ${target.kind} harness entry found for id "${target.id}" to promote`);
+		}
+
+		const alreadyPromoted = Boolean(teamState.entries[target.kind][requestedId]);
+		const proposal = {
+			summary: `Promote ${target.kind}:${requestedId} ("${source.title}") to team scope`,
+			rationale: `Explicit /refine promote request; source scope was "${source.scope ?? "local"}".`,
+			expectedOutcome: "The entry is available to every session in this project via the shared team harness state.",
+			edits: [
+				{
+					action: (alreadyPromoted ? "update" : "create") as RefinementAction,
+					kind: target.kind,
+					id: requestedId,
+					title: source.title,
+					content: source.content,
+					path: source.path,
+					reference: source.reference,
+					arguments: source.arguments,
+					metadata: source.metadata,
+					reason: "promoted from local/global scope",
+				},
+			],
+		};
+		const result = applyRefinementProposal(teamState, proposal, { id: randomUUID(), scope: "team" });
+		result.harnessStatePath = saveHarnessState(teamHarnessStateDir, teamState);
+		this.sessionManager.appendCustomEntry("prime-agent.refinement", result);
+		this._baseSystemPrompt = this._rebuildSystemPrompt(this.getActiveToolNames());
+		this.agent.state.systemPrompt = this._baseSystemPrompt;
+		try {
+			this._emit({ type: "refine_complete", result });
+		} catch {
+			// Listener failures must not flip a successful promotion into a reported failure.
+		}
+		try {
+			await this._extensionRunner.emit({
+				type: "refine_complete",
+				id: result.id,
+				summary: result.summary,
+				appliedEdits: result.appliedEdits.filter((edit) => edit.applied).length,
+				scope: "team",
+			});
+		} catch {
+			// Extension emit failures must not flip a successful promotion into a reported failure.
+		}
+		return result;
+	}
+
+	/**
 	 * Synchronous application phase: disconnects from the agent, aborts any
 	 * in-flight agent run, applies the refinement plan to disk and memory, then
 	 * reconnects. This is the only phase that blocks turn entry points.
 	 */
 	private async _applyRefine(
 		plan: RefinementPlan,
-		options: { instructions?: string; rollbackId?: string; global?: boolean },
+		options: RefineOptions,
 		refineAbort: AbortController,
 	): Promise<RefinementResult> {
 		if (this._disposed) {

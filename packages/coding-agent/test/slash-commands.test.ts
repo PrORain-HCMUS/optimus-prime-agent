@@ -240,6 +240,20 @@ describe("session slash commands", () => {
 		}
 	});
 
+	test("parses refine promote targets", () => {
+		expect(parseRefineCommandOptions("promote memory some_id")).toEqual({
+			promote: { kind: "memory", id: "some_id" },
+		});
+		expect(parseRefineCommandOptions("promote  skill	another_id")).toEqual({
+			promote: { kind: "skill", id: "another_id" },
+		});
+		for (const args of ["promote", "promote memory", "promote memory a b", "promote bogus-kind some_id"]) {
+			expect(() => parseRefineCommandOptions(args)).toThrow(
+				"Usage: /refine promote <prompt|memory|skill|subagent> <id>",
+			);
+		}
+	});
+
 	test("classifies only exact leading session-owned commands", () => {
 		expect(parseSessionSlashCommand("/compact focus on tests")).toEqual({
 			name: "compact",
