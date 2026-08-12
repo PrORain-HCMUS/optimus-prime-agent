@@ -4869,6 +4869,25 @@ export class InteractiveMode {
 					this.setFullscreenMode(enable);
 					return;
 				}
+				if (commandName === "startup-view") {
+					this.editor.setText("");
+					const arg = commandArgs?.trim().toLowerCase();
+					if (!arg) {
+						this.showStatus(`Startup view: ${this.settingsManager.getStartupView()}`);
+						return;
+					}
+					if (arg !== "new" && arg !== "agents") {
+						this.showError("Usage: /startup-view [new|agents]");
+						return;
+					}
+					this.settingsManager.setStartupView(arg);
+					this.showStatus(
+						arg === "agents"
+							? "Startup view set to agents: launching with no session-selecting args now opens session history."
+							: "Startup view set to new: launching with no session-selecting args opens a new chat.",
+					);
+					return;
+				}
 				if (commandName === "debug" && !commandArgs) {
 					await this.handleDebugCommand();
 					this.editor.setText("");

@@ -194,6 +194,12 @@ const CANONICAL_BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 		argumentHint: "[on|off]",
 		takesArgument: true,
 	},
+	{
+		name: "startup-view",
+		description: `What ${APP_NAME} opens when launched with no session-selecting args`,
+		argumentHint: "[new|agents]",
+		takesArgument: true,
+	},
 	{ name: "quit", description: `Quit ${APP_NAME}` },
 ];
 

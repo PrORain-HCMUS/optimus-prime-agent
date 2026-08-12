@@ -1426,7 +1426,7 @@ export async function main(args: string[], options?: MainOptions) {
 		if (
 			shouldOpenAgentsViewForDaemonInteractive({
 				useDaemonInteractive: useDaemonInteractive && !parsed.noSession,
-				explicitAgentsView,
+				explicitAgentsView: explicitAgentsView || settingsManager.getStartupView() === "agents",
 				needsOnboarding: shouldRunOnboarding({
 					settingsManager,
 					modelRegistry: services.modelRegistry,

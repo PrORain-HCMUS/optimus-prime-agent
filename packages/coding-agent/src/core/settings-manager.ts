@@ -164,6 +164,7 @@ export interface Settings {
 	markdown?: MarkdownSettings;
 	warnings?: WarningSettings;
 	sessionDir?: string; // Custom session storage directory (same format as --session-dir CLI flag)
+	startupView?: "new" | "agents"; // What `prime-agent` with no session-selecting args opens; default: "new"
 }
 
 export interface AgentTracesSettings {
@@ -964,6 +965,16 @@ export class SettingsManager {
 	setQuietStartup(quiet: boolean): void {
 		this.globalSettings.quietStartup = quiet;
 		this.markModified("quietStartup");
+		this.save();
+	}
+
+	getStartupView(): "new" | "agents" {
+		return this.settings.startupView ?? "new";
+	}
+
+	setStartupView(view: "new" | "agents"): void {
+		this.globalSettings.startupView = view;
+		this.markModified("startupView");
 		this.save();
 	}
 
