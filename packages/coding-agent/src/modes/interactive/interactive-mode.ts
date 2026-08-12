@@ -110,6 +110,7 @@ import {
 	SESSION_SLASH_COMMAND_RESULT_CUSTOM_TYPE,
 } from "../../core/messages.js";
 import { findExactModelReferenceMatch, resolveModelScopeFromModels } from "../../core/model-resolver.js";
+import { formatModelRoutingRubric } from "../../core/model-routing.js";
 import { parseNewSessionCommand } from "../../core/new-session-command.js";
 import { resolvePrimeAgentTracesBaseUrl } from "../../core/prime-inference-auth.js";
 import { resolvePrimeInferencePostLoginModelAction } from "../../core/prime-inference-model-selection.js";
@@ -4905,6 +4906,55 @@ export class InteractiveMode {
 							? "Auto-verify on: a code-editing turn now runs a verification command before finishing."
 							: "Auto-verify off.",
 					);
+					return;
+				}
+				if (commandName === "model-routing") {
+					this.editor.setText("");
+					const rawArg = commandArgs?.trim() ?? "";
+					const [sub, ...rest] = rawArg.split(/\s+/).filter(Boolean);
+					const subLower = sub?.toLowerCase();
+					const usage =
+						"Usage: /model-routing [status|on|off|set <role> <provider/id> [description...]|remove <role>]";
+					if (!subLower || subLower === "status") {
+						const model = this.getCurrentModel();
+						const rubric = formatModelRoutingRubric({
+							enabled: this.settingsManager.getModelRoutingEnabled(),
+							roles: this.settingsManager.getModelRoutingRoles(),
+							parentModelSelector: model ? `${model.provider}/${model.id}` : undefined,
+						});
+						this.chatContainer.addChild(new Spacer(1));
+						this.chatContainer.addChild(new Text(`${theme.bold("Model Routing")}\n\n${rubric}`, 1, 0));
+						this.ui.requestRender();
+						return;
+					}
+					if (subLower === "on" || subLower === "off") {
+						this.settingsManager.setModelRoutingEnabled(subLower === "on");
+						this.showStatus(`Model routing ${subLower}.`);
+						return;
+					}
+					if (subLower === "set") {
+						const [role, selector, ...descriptionParts] = rest;
+						if (!role || !selector || !selector.includes("/")) {
+							this.showError("Usage: /model-routing set <role> <provider/id> [description...]");
+							return;
+						}
+						this.settingsManager.setModelRoutingRole(role, selector, descriptionParts.join(" ") || undefined);
+						this.showStatus(`Model routing: added role "${role}" -> ${selector}`);
+						return;
+					}
+					if (subLower === "remove") {
+						const [role] = rest;
+						if (!role) {
+							this.showError("Usage: /model-routing remove <role>");
+							return;
+						}
+						const removed = this.settingsManager.removeModelRoutingRole(role);
+						this.showStatus(
+							removed ? `Model routing: removed role "${role}"` : `Model routing: no role named "${role}"`,
+						);
+						return;
+					}
+					this.showError(usage);
 					return;
 				}
 				if (commandName === "debug" && !commandArgs) {

@@ -91,6 +91,31 @@ export function normalizeRequestedRlmSubagentModel(value: unknown): string | und
 	return model;
 }
 
+const RLM_TASK_KIND_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
+
+/**
+ * Validate and normalize an orchestrator-supplied `task_kind` hint used by
+ * cost-aware subagent model routing (see UPGRADE_SPECS.md #5).
+ *
+ * `task_kind` is a free-form role name, not a fixed enum: it is looked up
+ * against the user-configured routing rubric (`/model-routing`) at spawn
+ * time. This function only validates *shape* (a short lowercase
+ * identifier), not that a role by that name exists -- an unrecognized role
+ * name is not an error, it just means the child inherits the parent model
+ * unchanged (freeform prompts are never auto-classified into a role).
+ */
+export function normalizeRequestedRlmTaskKind(value: unknown): string | undefined {
+	if (value === undefined || value === null) {
+		return undefined;
+	}
+	if (typeof value !== "string" || !RLM_TASK_KIND_PATTERN.test(value)) {
+		throw new Error(
+			"rlm.run task_kind must be a short lowercase identifier (letters, digits, '_', '-'), e.g. \"grunt\" or \"reviewer\"",
+		);
+	}
+	return value;
+}
+
 /** Create a readable, collision-resistant default name usable as an agent-message selector. */
 export function createDefaultRlmSubagentSessionName(prompt: string, childId: string): string {
 	const promptSlug = prompt

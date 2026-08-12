@@ -73,6 +73,24 @@ export interface WarningSettings {
 	anthropicExtraUsage?: boolean; // default: true
 }
 
+/** One row of the model-routing rubric: a named delegation role mapped to the model it should use. */
+export interface ModelRoutingRole {
+	model: string; // "provider/id" selector
+	description?: string; // what this role is for / when to use it, shown in `/model-routing`
+}
+
+export interface ModelRoutingSettings {
+	enabled?: boolean; // default: true; routing only takes effect for rlm() calls that pass a task_kind matching a configured role
+	/**
+	 * The rubric: role name (the `task_kind` a caller passes to `rlm()`) ->
+	 * model + description. Free-form role names, not a fixed enum -- a team
+	 * defines whatever roster fits its workflow (e.g. "grunt", "reviewer",
+	 * "researcher"). A `task_kind` with no matching role, or none at all,
+	 * always inherits the parent's model unchanged.
+	 */
+	roles?: Record<string, ModelRoutingRole>;
+}
+
 export type TransportSetting = Transport;
 
 /**
@@ -168,6 +186,7 @@ export interface Settings {
 	startupView?: "new" | "agents"; // What `prime-agent` with no session-selecting args opens; default: "new"
 	autoVerify?: boolean; // default: false - after a turn that edits files, auto-run a verification command and gate completion on it
 	autoVerifyCommands?: string[]; // Override commands for auto-verify (default: heuristic detection, e.g. `npm run check`)
+	modelRouting?: ModelRoutingSettings; // Cost-aware model routing for rlm() subagents tagged with task_kind
 }
 
 export interface AgentTracesSettings {
@@ -999,6 +1018,45 @@ export class SettingsManager {
 		this.globalSettings.autoVerifyCommands = commands;
 		this.markModified("autoVerifyCommands");
 		this.save();
+	}
+
+	getModelRoutingEnabled(): boolean {
+		return this.settings.modelRouting?.enabled ?? true;
+	}
+
+	setModelRoutingEnabled(enabled: boolean): void {
+		this.globalSettings.modelRouting = { ...this.globalSettings.modelRouting, enabled };
+		this.markModified("modelRouting");
+		this.save();
+	}
+
+	/** The full rubric: role name -> {model, description}. */
+	getModelRoutingRoles(): Record<string, ModelRoutingRole> {
+		return { ...(this.settings.modelRouting?.roles ?? {}) };
+	}
+
+	getModelRoutingRole(roleName: string): ModelRoutingRole | undefined {
+		const role = this.settings.modelRouting?.roles?.[roleName];
+		return role ? { ...role } : undefined;
+	}
+
+	setModelRoutingRole(roleName: string, model: string, description?: string): void {
+		const roles = { ...this.globalSettings.modelRouting?.roles, [roleName]: { model, description } };
+		this.globalSettings.modelRouting = { ...this.globalSettings.modelRouting, roles };
+		this.markModified("modelRouting");
+		this.save();
+	}
+
+	removeModelRoutingRole(roleName: string): boolean {
+		const roles = { ...this.globalSettings.modelRouting?.roles };
+		if (!(roleName in roles)) {
+			return false;
+		}
+		delete roles[roleName];
+		this.globalSettings.modelRouting = { ...this.globalSettings.modelRouting, roles };
+		this.markModified("modelRouting");
+		this.save();
+		return true;
 	}
 
 	getShellCommandPrefix(): string | undefined {

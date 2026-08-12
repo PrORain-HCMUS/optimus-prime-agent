@@ -228,6 +228,7 @@ import {
 	findRlmModelMatches,
 	normalizeRequestedRlmSubagentModel,
 	normalizeRequestedRlmSubagentSessionName,
+	normalizeRequestedRlmTaskKind,
 	type RlmDeleteSubagentResult,
 	type RlmFindModelsResult,
 	type RlmListSubagentsResult,
@@ -315,7 +316,14 @@ export interface RlmChildAgentSnapshot {
 	repliedSinceTask?: boolean;
 	/** Failure reason when status is "error". */
 	error?: string;
+	/** `task_kind` the caller passed to `rlm()`, when provided (cost-aware model routing). */
+	taskKind?: RlmTaskKind;
+	/** True when `model` was chosen by cost-aware routing instead of inheriting the parent's model. */
+	modelRouted?: boolean;
 }
+
+/** Free-form role name a caller can pass to `rlm(..., task_kind=...)`; looked up against the routing rubric (`/model-routing`). */
+export type RlmTaskKind = string;
 
 export type CompactionReason = "manual" | "threshold" | "overflow" | "requested";
 
@@ -960,6 +968,8 @@ interface RlmChildRun {
 
 interface RlmSubagentModelSelection {
 	model: Model<Api>;
+	/** True when `model` came from cost-aware routing rather than an explicit request or parent inheritance. */
+	routed?: boolean;
 }
 
 // ============================================================================
@@ -9725,15 +9735,19 @@ export class AgentSession {
 		};
 	}
 
-	private async _resolveRlmSubagentModel(reference: string | undefined): Promise<RlmSubagentModelSelection> {
-		const parentModel = this.model;
-		if (!parentModel) {
-			throw new Error(formatNoModelSelectedMessage());
-		}
-		if (!reference) {
-			return { model: parentModel };
-		}
-
+	/**
+	 * Resolve+auth-check a "provider/id" selector against the parent model and
+	 * authenticated catalog. Distinguishes "no such model" from "found but
+	 * failed auth preflight" so callers that must surface a precise error
+	 * (an explicit `model=` request) can, while callers that want a silent
+	 * fallback (routing) can collapse both into "no match".
+	 */
+	private async _lookupAuthenticatedRlmModel(
+		reference: string,
+		parentModel: Model<Api>,
+	): Promise<
+		{ model: Model<Api> } | { model?: undefined; authFailed: true } | { model?: undefined; authFailed: false }
+	> {
 		const normalizedReference = reference.toLowerCase();
 		if (`${parentModel.provider}/${parentModel.id}`.toLowerCase() === normalizedReference) {
 			return { model: parentModel };
@@ -9741,15 +9755,61 @@ export class AgentSession {
 		const model = (await this._authenticatedRlmModels()).find(
 			(candidate) => `${candidate.provider}/${candidate.id}`.toLowerCase() === normalizedReference,
 		);
-		if (!model) {
+		if (!model) return { authFailed: false };
+		const auth = await this._modelRegistry.getApiKeyAndHeaders(model);
+		return auth.ok ? { model } : { authFailed: true };
+	}
+
+	/**
+	 * Resolve the model for a spawned `rlm()` subagent.
+	 *
+	 * Precedence: an explicit `model=` kwarg always wins (and throws if it does
+	 * not resolve, matching prior behavior, including which of the two prior
+	 * distinct error messages applies). Otherwise, cost-aware routing may
+	 * apply when the caller tagged `task_kind="<role>"` and that role exists
+	 * in the routing rubric (`/model-routing`); a misconfigured or
+	 * unavailable routing target falls back to inheriting the parent model
+	 * rather than failing the spawn (this is a host-side cost optimization,
+	 * not a user-requested override, so it must never be a hard failure).
+	 * With no reference and no matching role, the child always inherits the
+	 * parent's model unchanged -- including for reasoning-heavy work, which
+	 * simply has no role configured for it by default.
+	 */
+	private async _resolveRlmSubagentModel(
+		reference: string | undefined,
+		taskKind: RlmTaskKind | undefined,
+	): Promise<RlmSubagentModelSelection> {
+		const parentModel = this.model;
+		if (!parentModel) {
+			throw new Error(formatNoModelSelectedMessage());
+		}
+		if (reference) {
+			const lookup = await this._lookupAuthenticatedRlmModel(reference, parentModel);
+			if (lookup.model) {
+				return { model: lookup.model };
+			}
+			if (lookup.authFailed) {
+				throw new Error(`Requested subagent model "${reference}" failed authentication preflight`);
+			}
 			throw new Error(`Requested subagent model "${reference}" is unavailable, unauthenticated, or expired`);
 		}
-
-		const auth = await this._modelRegistry.getApiKeyAndHeaders(model);
-		if (!auth.ok) {
-			throw new Error(`Requested subagent model "${reference}" failed authentication preflight`);
+		if (taskKind && this.settingsManager.getModelRoutingEnabled()) {
+			const role = this.settingsManager.getModelRoutingRole(taskKind);
+			const routedLookup = role?.model
+				? await this._lookupAuthenticatedRlmModel(role.model, parentModel)
+				: undefined;
+			const routedModel = routedLookup?.model;
+			if (
+				routedModel &&
+				`${routedModel.provider}/${routedModel.id}` !== `${parentModel.provider}/${parentModel.id}`
+			) {
+				return { model: routedModel, routed: true };
+			}
+			// No role by that name, or its target is missing/unauthenticated/
+			// unchanged: silently inherit the parent model rather than failing
+			// a cost-optimization spawn.
 		}
-		return { model };
+		return { model: parentModel };
 	}
 
 	private async _startRlmChildRun(
@@ -9757,13 +9817,14 @@ export class AgentSession {
 		kwargs: Record<string, unknown> = {},
 		spawnCode?: string,
 	): Promise<RlmSpawnHandle> {
-		const { name: rawName, model: rawModel, ...unsupported } = kwargs;
+		const { name: rawName, model: rawModel, task_kind: rawTaskKind, ...unsupported } = kwargs;
 		const unsupportedKwargs = Object.keys(unsupported);
 		if (unsupportedKwargs.length > 0) {
 			throw new Error(`Unsupported rlm.run kwargs: ${unsupportedKwargs.sort().join(", ")}`);
 		}
 		const requestedSessionName = normalizeRequestedRlmSubagentSessionName(rawName);
 		const requestedModel = normalizeRequestedRlmSubagentModel(rawModel);
+		const requestedTaskKind = normalizeRequestedRlmTaskKind(rawTaskKind);
 		if (requestedSessionName) assertDirectAgentMessageTarget(requestedSessionName);
 		if (this._rlmDepth >= this._rlmMaxDepth) {
 			throw new Error(
@@ -9779,7 +9840,7 @@ export class AgentSession {
 		let modelSelection: RlmSubagentModelSelection;
 		try {
 			if (requestedSessionName) await this._assertRlmSubagentSessionNameAvailable(requestedSessionName, true);
-			modelSelection = await this._resolveRlmSubagentModel(requestedModel);
+			modelSelection = await this._resolveRlmSubagentModel(requestedModel, requestedTaskKind);
 		} finally {
 			if (requestedSessionName) this._pendingRlmSubagentSessionNames.delete(requestedSessionName);
 		}
@@ -9832,6 +9893,8 @@ export class AgentSession {
 					activity,
 					repliedSinceTask: childSession?._repliedToParentSinceTask,
 					error: run.error,
+					taskKind: requestedTaskKind,
+					modelRouted: modelSelection.routed,
 				},
 			});
 		};

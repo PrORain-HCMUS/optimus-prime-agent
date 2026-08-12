@@ -206,6 +206,13 @@ const CANONICAL_BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 		argumentHint: "[on|off]",
 		takesArgument: true,
 	},
+	{
+		name: "model-routing",
+		description:
+			"Configure the model-routing rubric: named roles (e.g. grunt, reviewer) rlm() subagents can be tagged with via task_kind",
+		argumentHint: "[status|on|off|set <role> <provider/id> [description]|remove <role>]",
+		takesArgument: true,
+	},
 	{ name: "quit", description: `Quit ${APP_NAME}` },
 ];
 
