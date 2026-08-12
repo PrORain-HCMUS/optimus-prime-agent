@@ -277,6 +277,18 @@ import {
 } from "./slash-commands.js";
 import { createSyntheticSourceInfo, type SourceInfo } from "./source-info.js";
 import { type BuildSystemPromptOptions, buildSystemPrompt } from "./system-prompt.js";
+import {
+	createTaskNode,
+	formatTaskGraphForDisplay,
+	getReadyTaskNodes,
+	getTaskGraphStateDir,
+	loadTaskGraphState,
+	resetInterruptedTaskNodes,
+	saveTaskGraphState,
+	type TaskGraphState,
+	type TaskNodeStatus,
+	updateTaskNodeStatus,
+} from "./task-graph.js";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.js";
 import { createAllToolDefinitions } from "./tools/index.js";
 import { IpythonKernelProvisioner } from "./tools/ipython.js";
@@ -2883,6 +2895,112 @@ export class AgentSession {
 				return goalHostResponse(this._completeGoalFromHost(), true);
 			default:
 				throw new Error(`unknown goal request type "${type}"`);
+		}
+	}
+
+	/** Session artifact-dir-backed task graph checkpoint dir; undefined for non-persisted sessions (see UPGRADE_SPECS.md #3). */
+	private _taskGraphStateDir(): string | undefined {
+		const artifactDir = this.sessionManager.getSessionArtifactDir();
+		return artifactDir ? getTaskGraphStateDir(artifactDir) : undefined;
+	}
+
+	private _taskGraphResumeHandled = false;
+
+	/**
+	 * Load the persisted task graph. On the first load per session (which
+	 * covers both a fresh session and a `-r`/`--resume` reopen of a
+	 * persisted one), reset any node stuck "running" back to "pending": that
+	 * work was interrupted by a killed/restarted process and never
+	 * completed, so it must not be silently treated as done or permanently
+	 * stuck. "done" nodes are always left alone -- that is the whole point
+	 * of the checkpoint.
+	 */
+	private _loadTaskGraphState(): TaskGraphState {
+		const dir = this._taskGraphStateDir();
+		if (!dir) {
+			return { schema: 1, nodes: {}, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+		}
+		const state = loadTaskGraphState(dir);
+		if (!this._taskGraphResumeHandled) {
+			this._taskGraphResumeHandled = true;
+			if (resetInterruptedTaskNodes(state).length > 0) {
+				saveTaskGraphState(dir, state);
+			}
+		}
+		if (!state.goal && this._goalState.objective) {
+			state.goal = this._goalState.objective;
+		}
+		return state;
+	}
+
+	/**
+	 * Handle a tasks.* request from the kernel host bridge: CRUD for the
+	 * session's task graph (see UPGRADE_SPECS.md #3). A mechanical
+	 * checkpoint store, not an LLM call -- decomposing a goal into nodes is
+	 * the *model's* job (typically a first `rlm()` planning pass); this just
+	 * persists and reports on the graph the model builds.
+	 */
+	handleTasksHostRequest(type: string, payload: Record<string, unknown> = {}): Record<string, unknown> {
+		const dir = this._taskGraphStateDir();
+		if (!dir) {
+			throw new Error("the task graph requires a persisted session");
+		}
+		switch (type) {
+			case "tasks.list": {
+				const state = this._loadTaskGraphState();
+				return {
+					nodes: Object.values(state.nodes),
+					ready: getReadyTaskNodes(state).map((node) => node.id),
+					goal: state.goal ?? null,
+				};
+			}
+			case "tasks.create": {
+				if (typeof payload.description !== "string") {
+					throw new Error("tasks.create description must be a string");
+				}
+				const dependencies = payload.dependencies;
+				if (
+					dependencies !== undefined &&
+					(!Array.isArray(dependencies) || !dependencies.every((dep) => typeof dep === "string"))
+				) {
+					throw new Error("tasks.create dependencies must be a list of strings");
+				}
+				if (payload.id !== undefined && typeof payload.id !== "string") {
+					throw new Error("tasks.create id must be a string");
+				}
+				const state = this._loadTaskGraphState();
+				const node = createTaskNode(state, {
+					id: payload.id as string | undefined,
+					description: payload.description,
+					dependencies: dependencies as string[] | undefined,
+				});
+				saveTaskGraphState(dir, state);
+				return { ...node };
+			}
+			case "tasks.update_status": {
+				if (typeof payload.id !== "string") {
+					throw new Error("tasks.update_status id must be a string");
+				}
+				const status = payload.status;
+				if (status !== "pending" && status !== "running" && status !== "done" && status !== "failed") {
+					throw new Error('tasks.update_status status must be one of "pending", "running", "done", "failed"');
+				}
+				if (payload.result !== undefined && typeof payload.result !== "string") {
+					throw new Error("tasks.update_status result must be a string");
+				}
+				if (payload.rlm_child_id !== undefined && typeof payload.rlm_child_id !== "string") {
+					throw new Error("tasks.update_status rlm_child_id must be a string");
+				}
+				const state = this._loadTaskGraphState();
+				const node = updateTaskNodeStatus(state, payload.id, status as TaskNodeStatus, {
+					result: payload.result as string | undefined,
+					rlmChildId: payload.rlm_child_id as string | undefined,
+				});
+				saveTaskGraphState(dir, state);
+				return { ...node };
+			}
+			default:
+				throw new Error(`unknown tasks request type "${type}"`);
 		}
 	}
 
@@ -5934,6 +6052,9 @@ export class AgentSession {
 					break;
 				case "autonomous":
 					await this._handleAutonomousSlashCommand(input.text);
+					break;
+				case "tasks":
+					resultText = formatTaskGraphForDisplay(this._loadTaskGraphState());
 					break;
 			}
 			if (resultText) {
@@ -8987,6 +9108,11 @@ export class AgentSession {
 		if (this._autoRefineAllowedForSession()) {
 			for (const type of ["refine.run", "refine.status"]) {
 				handlers[type] = async (payload) => this.handleRefineHostRequest(type, payload);
+			}
+		}
+		if (this._taskGraphStateDir()) {
+			for (const type of ["tasks.list", "tasks.create", "tasks.update_status"]) {
+				handlers[type] = async (payload) => this.handleTasksHostRequest(type, payload);
 			}
 		}
 		if (this._rlmHeartbeatController) {

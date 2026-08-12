@@ -520,6 +520,20 @@ Content`,
 			}
 		});
 
+		it("should load the bundled tasks skill by default", async () => {
+			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			await loader.reload();
+
+			const { skills } = loader.getSkills();
+			const tasks = skills.find((s) => s.name === "tasks");
+			expect(tasks).toBeDefined();
+			expect(tasks?.kind).toBe("python");
+			if (tasks?.kind === "python") {
+				expect(tasks.python.importName).toBe("tasks");
+				expect(tasks.python.pyprojectPath.endsWith("pyproject.toml")).toBe(true);
+			}
+		});
+
 		it("should not load the bundled codebase skill when disabled in settings", async () => {
 			const settingsManager = SettingsManager.inMemory({ bundledSkills: { codebase: false } });
 			const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager });

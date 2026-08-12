@@ -1,0 +1,16 @@
+[project]
+name = "prime-agent-skill-tasks"
+version = "0.1.0"
+description = "Checkpointed task graph skill for Prime Agent (see UPGRADE_SPECS.md #3)."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+tasks = "rlm.skill:cli"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tasks"]
